@@ -10,6 +10,7 @@ import {
   deniedModelIds,
   matchResumedModel,
   modelEntryFor,
+  withCurrentModelInfo,
 } from "../session-model.js";
 import { effortFlagSettings, settingsEffortForModel } from "../session-effort.js";
 
@@ -277,6 +278,13 @@ describe("matchResumedModel", () => {
     const result = matchResumedModel(LIVE_SHAPED_MODELS, "claude-gpt-99");
     expect(result.value).toBe("claude-gpt-99");
     expect(result.displayName).toBe("claude-gpt-99");
+  });
+
+  it("does not borrow another dated release's alias or capabilities on resume", () => {
+    const id = "claude-haiku-4-5-20251002";
+    const model = matchResumedModel(LIVE_SHAPED_MODELS, id);
+    expect(model.value).toBe(id);
+    expect(withCurrentModelInfo([], LIVE_SHAPED_MODELS, id).currentModelInfo).toBeUndefined();
   });
 });
 

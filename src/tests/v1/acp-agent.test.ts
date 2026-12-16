@@ -14889,14 +14889,12 @@ describe("model refusal fallback handling", () => {
     expect(advisory.details).toBe(explanation);
   });
 
-  it("tracks the raw model id when the fallback model is not among the options", async () => {
+  const unlisted = ["claude-mystery-9", "claude-opus-4-8-20251002"];
+  it.each(unlisted)("tracks the unlisted fallback model %s verbatim", async (id) => {
     const { agent, sessionUpdate } = createCapturingAgent();
     injectGeneratorSession(
       agent,
-      makeGenerator([
-        refusalFallbackMessage({ fallback_model: "claude-mystery-9" }),
-        successResult(),
-      ]),
+      makeGenerator([refusalFallbackMessage({ fallback_model: id }), successResult()]),
       modelStateOverrides,
     );
 
@@ -14905,15 +14903,13 @@ describe("model refusal fallback handling", () => {
     const session = agent.sessions["test-session"];
     // Not resolvable to an option — keep the truthful raw id anyway so
     // model-dependent bookkeeping doesn't keep advertising the refused model.
-    expect(session.models.currentModelId).toBe("claude-mystery-9");
+    expect(session.models.currentModelId).toBe(id);
     const updates = sessionUpdate.mock.calls.map((c: any[]) => (c[0] as { update: any }).update);
     const configUpdate = updates.find((u) => u.sessionUpdate === "config_option_update");
     // ACP requires currentValue to be one of the options, so the raw id is listed.
     const modelOption = configUpdate.configOptions.find((o: any) => o.id === "model");
-    expect(modelOption.currentValue).toBe("claude-mystery-9");
-    expect(modelOption.options).toContainEqual(
-      expect.objectContaining({ value: "claude-mystery-9", name: "claude-mystery-9" }),
-    );
+    expect(modelOption.currentValue).toBe(id);
+    expect(modelOption.options).toContainEqual(expect.objectContaining({ value: id, name: id }));
   });
 
   it("skips the config update when the fallback equals the tracked model", async () => {
@@ -18074,7 +18070,12 @@ describe("usage_update computation", () => {
     expect(usageUpdate.update.size).toBe(1000000);
   });
 
-  it("prefix-matches when assistant model has date suffix but modelUsage key does not", async () => {
+  const windowsByUsageKey = [
+    ["claude-opus-4-6", 1000000],
+    ["claude-opus-4-6-20250515", 200000],
+    ["claude-opus-4-7", 200000],
+  ] as const;
+  it.each(windowsByUsageKey)("checks a dated response against %s", async (key, size) => {
     const { agent, updates } = createMockAgentWithCapture();
     // The API response has the full versioned model ID on assistant messages,
     // but the SDK's streaming path may key modelUsage by the shorter alias.
@@ -18082,7 +18083,7 @@ describe("usage_update computation", () => {
       createAssistantMessage({ model: "claude-opus-4-6-20250514" }),
       createResultMessageWithModel({
         modelUsage: {
-          "claude-opus-4-6": {
+          [key]: {
             inputTokens: 100,
             outputTokens: 50,
             cacheReadInputTokens: 20,
@@ -18097,12 +18098,12 @@ describe("usage_update computation", () => {
       { type: "system", subtype: "session_state_changed", state: "idle" },
     ]);
 
+    agent.sessions["test-session"].contextWindowSize = 200000;
     await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "test" }] });
 
     const usageUpdate = updates.find((u: any) => u.update?.sessionUpdate === "usage_update");
     expect(usageUpdate).toBeDefined();
-    // Should match via prefix: "claude-opus-4-6-20250514".startsWith("claude-opus-4-6")
-    expect(usageUpdate.update.size).toBe(1000000);
+    expect(usageUpdate.update.size).toBe(size);
   });
 
   it("prefix-matches when modelUsage key has date suffix but assistant model does not", async () => {

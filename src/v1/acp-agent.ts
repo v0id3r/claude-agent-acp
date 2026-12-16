@@ -423,7 +423,7 @@ import {
   MODEL_CONFIG_ID,
   modelDisplayName,
   modelEntryFor,
-  resolveModelPreference,
+  matchResumedModel,
   sessionModelRows,
   type SessionModelState,
   withCurrentModelInfo,
@@ -10625,14 +10625,7 @@ export class ClaudeAcpAgent {
     session: Session,
     switchedModel: string,
   ): Promise<void> {
-    // Map the SDK-reported model onto one of the session's model options
-    // (handles display names and `resolvedModel` ids). The switched-to model
-    // may not be among the options — e.g. excluded by the user's
-    // `availableModels` allowlist — in which case we track the raw id.
-    // `buildModelConfigOption` then lists that id as an extra entry, so the
-    // picker shows what the SDK is running and a client can send it back.
-    const resolved = resolveModelPreference(session.modelInfos, switchedModel);
-    const value = resolved?.value ?? switchedModel;
+    const { value } = matchResumedModel(session.modelInfos, switchedModel);
     if (session.models.currentModelId === value) return;
 
     try {
