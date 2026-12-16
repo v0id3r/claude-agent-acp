@@ -1,7 +1,9 @@
-# Releases
+# Upstream releases
+
+The fork uses [Release Standalone](jaz-fork.md). Its upstream workflows are parked in `.github/upstream/`.
 
 Releases are automated by [release-please](https://github.com/googleapis/release-please)
-in [`.github/workflows/publish.yml`](../.github/workflows/publish.yml). Every push
+in [`publish.yml`](../.github/upstream/publish.yml). Every push
 to `main` re-computes the next version from the conventional commit messages and
 keeps a single release PR open, titled `chore(main): release X.Y.Z` and labelled
 `autorelease: pending`.
@@ -232,7 +234,7 @@ naming the missing ones, and fails with a "`v<version>` lacks archives" error.
 `trigger-registry-update` is skipped until the release has every archive, since
 the registry rejects a release with any missing.
 
-[`retry-binaries.yml`](../.github/workflows/retry-binaries.yml) re-runs the
+[`retry-binaries.yml`](../.github/upstream/retry-binaries.yml) re-runs the
 failed jobs of that run up to twice, as long as nothing but the binary builds
 failed. That covers the usual causes: no macOS arm64 runner picking up the job
 within 15 minutes, and a transient network error in a setup step. Re-running

@@ -123,6 +123,8 @@ patch, and `chore:`/`ci:`/`test:` and friends do not release at all.
 
 ## Releasing
 
+For this fork use [Release Standalone](docs/jaz-fork.md). The following procedure applies to upstream.
+
 Stable releases are fully automated by release-please. There is no manual release
 workflow, and the version is never chosen by hand — it follows from the commit
 history.
