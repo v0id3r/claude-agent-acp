@@ -3612,10 +3612,11 @@ describe("ACP v2 sessions", () => {
       expect(fastOption(updates[0])).toMatchObject({ currentValue: true });
     });
 
-    it("reports a refusal fallback with a notice and follows the model it swapped to", async () => {
+    const fallbacks = ["claude-haiku-4-5", "claude-haiku-4-5-20251002"];
+    it.each(fallbacks)("reports a refusal fallback to %s and follows it", async (id) => {
       sdk.initializationResult = async () => ({ models: [OPUS, HAIKU] });
       scriptTurns(async function* (options) {
-        yield refusalFallback(options);
+        yield { ...refusalFallback(options), fallback_model: id };
         yield assistantText(options, "Done.");
         yield result(options);
         yield idleState(options);
@@ -3633,14 +3634,13 @@ describe("ACP v2 sessions", () => {
         {
           sessionUpdate: "notice",
           severity: "warning",
-          title:
-            "claude-opus-4-8 declined this request (cyber); retried with claude-haiku-4-5. The session will continue on claude-haiku-4-5.",
+          title: `claude-opus-4-8 declined this request (cyber); retried with ${id}. The session will continue on ${id}.`,
         },
       ]);
       const [update] = client.updates("config_option_update");
       expect(values(update.configOptions)).toEqual({
         mode: ["select", "auto"],
-        model: ["select", "claude-haiku-4-5"],
+        model: ["select", id],
         agent: ["select", "default"],
       });
     });

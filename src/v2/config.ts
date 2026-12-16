@@ -79,7 +79,7 @@ import {
   MODEL_CONFIG_ID,
   modelDisplayName,
   modelEntryFor,
-  resolveModelPreference,
+  matchResumedModel,
   type SessionModelState,
 } from "../session-model.js";
 import type { SettingsManager } from "../settings.js";
@@ -610,7 +610,7 @@ export class SessionConfig {
    */
   modelSwitched(model: string): Promise<boolean> {
     return this.serialized(async () => {
-      const value = resolveModelPreference(this.modelInfos, model)?.value ?? model;
+      const { value } = matchResumedModel(this.modelInfos, model);
       if (this.session.models.currentModelId === value) return false;
       await this.recordModel(value);
       return true;

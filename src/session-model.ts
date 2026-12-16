@@ -233,26 +233,25 @@ function newestModel(models: ModelInfo[]): ModelInfo | undefined {
   return newest;
 }
 
-export function matchResumedModel(models: ModelInfo[], liveModel: string): ModelInfo {
+export function reportedModelId(id: string): string {
+  return canonicalizeModelId(id).replace(MODEL_CONTEXT_HINT_PATTERN, "");
+}
+
+function reportedModel(models: ModelInfo[], liveModel: string): ModelInfo | undefined {
   const live = canonicalizeModelId(liveModel);
-  const defaultEntry = models.find((model) => model.value === "default");
-  const defaultResolved = defaultEntry?.resolvedModel
-    ? canonicalizeModelId(defaultEntry.resolvedModel)
-    : undefined;
-  if (defaultEntry && defaultResolved === live) return defaultEntry;
-  const exactMatch = models.find(
-    (model) => model.resolvedModel && canonicalizeModelId(model.resolvedModel) === live,
-  );
-  if (exactMatch) return exactMatch;
-  if (
-    defaultEntry &&
-    defaultResolved &&
-    stripContextHints(defaultResolved) === stripContextHints(live)
-  ) {
-    return defaultEntry;
-  }
+  const matches = (model: ModelInfo) =>
+    model.resolvedModel && canonicalizeModelId(model.resolvedModel) === live;
+  const base = reportedModelId(live);
   return (
-    resolveModelPreference(models, liveModel) ?? {
+    models.find((model) => model.value === "default" && matches(model)) ??
+    models.find((model) => canonicalizeModelId(model.value) === live || matches(model)) ??
+    models.find((model) => reportedModelId(model.resolvedModel ?? model.value) === base)
+  );
+}
+
+export function matchResumedModel(models: ModelInfo[], liveModel: string): ModelInfo {
+  return (
+    reportedModel(models, liveModel) ?? {
       value: liveModel,
       displayName: liveModel,
       description: "",
@@ -679,7 +678,7 @@ export function noCompatibleModels(models: ModelInfo[]): ModelInfo[] {
  * entry while it is current and drops it once the user switches to a listed
  * model; it is never added to `availableModels`. The spread keeps every
  * capability flag (current and future); the identity fields are overridden
- * because the fuzzy-matched sibling's resolvedModel/displayName/description
+ * because a matched row's resolvedModel/displayName/description
  * can describe a different context lane and would poison later resolvedModel
  * matching (a model switch that the adapter did not make) and the lookup of
  * the learned context window (`immediateContextWindow`) if they traveled under
@@ -698,7 +697,7 @@ export function withCurrentModelInfo(
   const allowlistedModelInfo = allowedModels.find((m) => m.value === currentModelId);
   const fallbackModelInfo = allowlistedModelInfo
     ? undefined
-    : (resolveModelPreference(sdkModels, currentModelId) ?? undefined);
+    : reportedModel(sdkModels, currentModelId);
   return {
     allowlistedModelInfo,
     currentModelInfo: allowlistedModelInfo ?? fallbackModelInfo,
