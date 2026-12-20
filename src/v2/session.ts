@@ -69,6 +69,7 @@ import type { ElicitationSupport } from "../elicitation.js";
 import { Pushable } from "../utils.js";
 import { supportsTaskOutput } from "../background-output.js";
 import { v1PromptRequest } from "./prompt.js";
+import { quickReplyMeta, type QuickReplyFrame, type quickReplies } from "./quick-reply.js";
 import { V2Background, stateUpdate as currentStateUpdate } from "./background.js";
 import type { V2UpdateTranslator } from "./update-translator.js";
 import { isLocalCommandOutput } from "../message-filters.js";
@@ -152,6 +153,7 @@ export interface SessionConnection {
 
 type PendingPrompt = {
   prompt: v2.ContentBlock[];
+  quickReply?: AbortController;
   /** Whether the prompt went to Claude Code (see {@link V2Session.prompt}). */
   pushed: boolean;
   signal: AbortSignal;
@@ -189,6 +191,8 @@ export class V2Session implements RequestTarget {
   private lastTotalCostUsd?: number;
   /** The prompts not inserted yet, by uuid. */
   private readonly pending = new Map<string, PendingPrompt>();
+  quickReplies?: ReturnType<typeof quickReplies>;
+  private quickReplyTarget?: PendingPrompt;
   /** Priority prompts whose reply still belongs to the open foreground work. */
   private readonly steeredPrompts = new Set<string>();
   /** Whether a turn of Claude Code is open: the session's foreground work. */
@@ -628,7 +632,7 @@ export class V2Session implements RequestTarget {
       // The notice of a mode fallback at the session's start, which sends it at once.
       void this.config.promptSent();
     };
-    const message: SDKUserMessage = { ...promptToClaude(request), uuid };
+    const message = { ...promptToClaude(request), uuid };
     /** What a prompt that is new to the session registers before it goes to Claude Code. */
     const accept = () => {
       if (!guard) sent();
@@ -659,6 +663,10 @@ export class V2Session implements RequestTarget {
         reject,
       };
       this.pending.set(uuid, pending);
+      if (this.quickReplies && params._meta?.[quickReplyMeta] === true) {
+        this.quickReplyTarget?.quickReply?.abort();
+        this.quickReplyTarget = pending;
+      }
       signal.addEventListener("abort", withdraw, { once: true });
       if (signal.aborted) withdraw();
       // A cancel or close answered it before it went out.
@@ -682,7 +690,7 @@ export class V2Session implements RequestTarget {
             const messageId = await stored();
             if (answered()) return;
             if (messageId !== undefined) {
-              this.pending.delete(uuid);
+              this.takePrompt(uuid);
               resolve({ messageId });
               this.checkBoundary();
               return;
@@ -727,6 +735,11 @@ export class V2Session implements RequestTarget {
           }
           pending.pushed = true;
           this.adapterCommands.pushed(uuid);
+          if (message.priority === "next" && pending === this.quickReplyTarget) {
+            pending.quickReply = this.quickReplies?.(pending.prompt, message, (text) =>
+              this.quickReply(uuid, text),
+            );
+          }
           this.input.push(message);
           this.reports.promptQueued(request.prompt);
         });
@@ -1195,7 +1208,11 @@ export class V2Session implements RequestTarget {
    * {@link endTurn}, `SessionTasks.restored` and
    * `QuotaStatusReporter.noteRateLimit`).
    */
-  private handle(message: SDKMessage): void | Promise<void> {
+  private handle(message: SDKMessage | QuickReplyFrame): void | Promise<void> {
+    if (message.type === "system" && message.subtype === "quick_reply") {
+      if (!message.synthetic) this.quickReply(message.message_uuid, message.text);
+      return;
+    }
     if ((message as { type: string }).type === "command_lifecycle") {
       return this.lifecycle(message as unknown as CommandLifecycleFrame);
     }
@@ -1817,6 +1834,7 @@ export class V2Session implements RequestTarget {
   private async withdrawPrompt(uuid: string): Promise<void> {
     const prompt = this.pending.get(uuid);
     if (!prompt) return;
+    prompt.quickReply?.abort();
     if (!prompt.pushed) {
       this.failPrompt(uuid, RequestError.requestCancelled());
       return;
@@ -1833,10 +1851,24 @@ export class V2Session implements RequestTarget {
       this.failPrompt(uuid, RequestError.requestCancelled());
   }
 
+  private quickReply(uuid: string, text: string): void {
+    const prompt = this.pending.get(uuid);
+    if (!prompt?.quickReply || prompt.quickReply.signal.aborted || !text?.trim()) return;
+    prompt.quickReply = undefined;
+    this.send({
+      sessionUpdate: "agent_message_chunk",
+      messageId: randomUUID(),
+      content: { type: "text", text },
+      _meta: { "claudeCode.quickReplyTo": uuid },
+    });
+  }
+
   private takePrompt(uuid: string): PendingPrompt | undefined {
     const prompt = this.pending.get(uuid);
     if (!prompt) return undefined;
     this.pending.delete(uuid);
+    if (this.quickReplyTarget === prompt) this.quickReplyTarget = undefined;
+    prompt.quickReply?.abort();
     prompt.signal.removeEventListener("abort", prompt.withdraw);
     return prompt;
   }
