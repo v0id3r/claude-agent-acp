@@ -499,6 +499,7 @@ describe("ACP protocol routing", () => {
     expect(response.capabilities?._meta ?? {}).not.toHaveProperty("claudeCode.promptQueueing");
     // Not `_session/steering`, which v1 advertises in the top-level `_meta`.
     expect(response._meta?.steering).toBeUndefined();
+    expect(response._meta?.["claudeCode.quickReply"]).toBeUndefined();
     expect(response.authMethods?.length).toBeGreaterThan(0);
     for (const method of response.authMethods ?? []) {
       expect(method).not.toHaveProperty("id");
@@ -8489,9 +8490,154 @@ describe("ACP v2 model cycles that Claude Code starts on its own", () => {
     },
   );
 
+  const optIn = { "claudeCode.quickReply": true };
+  const quickReplyClient = { _meta: optIn };
+  type SentPrompt = SDKUserMessage & { quick_reply?: boolean };
+  function quickReplyCli(capabilities = ["quick_reply_v1"]) {
+    sdk.initializationResult = async () => ({
+      ...(await sdkDefaults.initializationResult()),
+      capabilities,
+    });
+  }
+  const lifecycleOf = (prompt: SentPrompt, state: string) => ({
+    type: "command_lifecycle",
+    command_uuid: prompt.uuid,
+    state,
+  });
+  const quickReplyTo = (prompt: SentPrompt, reply: string, extra = {}) => ({
+    type: "system",
+    subtype: "quick_reply",
+    message_uuid: prompt.uuid,
+    text: reply,
+    ...extra,
+  });
+
+  it("only requests quick replies for opted-in short text while busy", async () => {
+    quickReplyCli();
+    const prompts = [
+      { prompt: text("start"), _meta: optIn },
+      { prompt: text("ordinary") },
+      { prompt: text("  /review"), _meta: optIn },
+      { prompt: text(" "), _meta: optIn },
+      { prompt: text("x".repeat(4001)), _meta: optIn },
+      { prompt: [...text("A"), ...text("B")], _meta: optIn },
+      { prompt: text("add tests"), _meta: optIn },
+    ];
+    const asked: unknown[] = [];
+    sdk.run = async function* (input) {
+      for await (const prompt of input) {
+        asked.push((prompt as SentPrompt).quick_reply);
+        yield lifecycleOf(prompt, "started");
+      }
+    };
+    const client = v2Client();
+    await client.app.connectWith(connectRouter(), async (agent) => {
+      const init = await initializeV2(agent, quickReplyClient);
+      expect(init._meta?.["claudeCode.quickReply"]).toBe(true);
+      const { sessionId } = await agent.request(v2.methods.agent.session.new, { cwd });
+      for (const prompt of prompts) {
+        await agent.request(v2.methods.agent.session.prompt, { sessionId, ...prompt });
+      }
+    });
+    expect(asked).toEqual([...prompts.slice(1).map(() => undefined), true]);
+  });
+
+  it("keeps both steers when the superseded quick reply comes last", async () => {
+    quickReplyCli();
+    sdk.run = async function* (prompts, options) {
+      const input = prompts[Symbol.asyncIterator]();
+      const next = async (): Promise<SentPrompt> => (await input.next()).value;
+      const opener = await next();
+      yield lifecycleOf(opener, "started");
+      const [first, second] = [await next(), await next()];
+      expect([first.quick_reply, second.quick_reply]).toEqual([true, true]);
+      yield quickReplyTo(second, "New");
+      yield quickReplyTo(first, "Old");
+      yield lifecycleOf(first, "started");
+      yield lifecycleOf(second, "started");
+      yield result(options, { user_message_uuids: [opener.uuid, first.uuid, second.uuid] });
+      await next();
+    };
+    const client = await promptAndWait(
+      1,
+      async (agent, sessionId) => {
+        const steer = (value: string) =>
+          agent.request(v2.methods.agent.session.prompt, {
+            sessionId,
+            prompt: text(value),
+            _meta: optIn,
+          });
+        await Promise.all([steer("first"), steer("second")]);
+      },
+      quickReplyClient,
+    );
+    expect(client.updates("user_message").map((m) => m.content)).toEqual(
+      ["hi", "first", "second"].map(text),
+    );
+    expect(client.updates("agent_message_chunk").map((m) => m.content)).toEqual(text("New"));
+  });
+
+  it.each(["shown", "synthetic", "unsupported"] as const)(
+    "keeps a quick reply separate from prompt insertion and the main reply (%s)",
+    async (mode) => {
+      quickReplyCli(mode === "unsupported" ? [] : undefined);
+      const insert = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<SentPrompt>();
+      sdk.run = async function* (prompts, options) {
+        const input = prompts[Symbol.asyncIterator]();
+        const first = (await input.next()).value;
+        yield lifecycleOf(first, "started");
+        const second = (await input.next()).value;
+        sent.resolve(second);
+        const frame = quickReplyTo(second, "Running tests", { synthetic: mode === "synthetic" });
+        yield frame;
+        yield frame;
+        await insert.promise;
+        yield lifecycleOf(second, "started");
+        yield frame;
+        yield assistantText(options, "Tests passed");
+        yield result(options, { user_message_uuids: [first.uuid, second.uuid] });
+        while (!(await input.next()).done);
+      };
+      const client = await promptAndWait(
+        1,
+        async (agent, sessionId, client) => {
+          const prompt = text("How is it going?");
+          const ack = agent.request(v2.methods.agent.session.prompt, {
+            sessionId,
+            prompt,
+            _meta: optIn,
+          });
+          const steer = await sent.promise;
+          expect(steer).toMatchObject({ message: { content: prompt }, priority: "next" });
+          expect(steer.quick_reply).toBe(mode === "unsupported" ? undefined : true);
+          if (mode === "shown") {
+            await vi.waitFor(() => expect(client.updates("agent_message_chunk")).toHaveLength(1));
+            expect(client.updates("agent_message_chunk")[0]).toMatchObject({
+              _meta: { "claudeCode.quickReplyTo": steer.uuid },
+              content: text("Running tests")[0],
+            });
+          }
+          expect(client.updates("user_message")).toHaveLength(1);
+          insert.resolve();
+          expect(await ack).toEqual({ messageId: steer.uuid });
+        },
+        quickReplyClient,
+      );
+      const chunks = client.updates("agent_message_chunk");
+      expect(chunks).toHaveLength(mode === "shown" ? 2 : 1);
+      expect(chunks.at(-1)).toMatchObject({
+        messageId: "msg_answer",
+        content: text("Tests passed")[0],
+      });
+      expect(new Set(chunks.map((chunk) => chunk.messageId)).size).toBe(chunks.length);
+    },
+  );
+
   it.each(["refused", "cancelled"])(
     "ends the foreground work when a waiting priority prompt is %s",
     async (state) => {
+      quickReplyCli();
       sdk.run = async function* (prompts, options) {
         const input = prompts[Symbol.asyncIterator]();
         const first = (await input.next()).value;
@@ -8506,24 +8652,67 @@ describe("ACP v2 model cycles that Claude Code starts on its own", () => {
         yield assistantText(options, "First reply", "msg_first");
         const second = (await input.next()).value;
         yield result(options, { user_message_uuids: [first.uuid] });
-        yield { type: "command_lifecycle", command_uuid: second.uuid, state };
+        yield lifecycleOf(second, state);
+        yield quickReplyTo(second, "Too late");
         while (!(await input.next()).done);
       };
-      await promptAndWait(1, async (agent, sessionId, client) => {
-        await vi.waitFor(() => expect(client.updates("agent_message_chunk")).toHaveLength(1));
-        await expect(
-          agent.request(v2.methods.agent.session.prompt, {
-            sessionId,
-            prompt: text("stop"),
-          }),
-        ).rejects.toMatchObject({ code: state === "cancelled" ? -32800 : -32603 });
-      });
+      const client = await promptAndWait(
+        1,
+        async (agent, sessionId, client) => {
+          await vi.waitFor(() => expect(client.updates("agent_message_chunk")).toHaveLength(1));
+          await expect(
+            agent.request(v2.methods.agent.session.prompt, {
+              sessionId,
+              prompt: text("stop"),
+              _meta: optIn,
+            }),
+          ).rejects.toMatchObject({ code: state === "cancelled" ? -32800 : -32603 });
+        },
+        quickReplyClient,
+      );
+      expect(client.updates("agent_message_chunk")).toHaveLength(1);
     },
   );
+
+  it("drops the quick reply of a waiting prompt after a cancel", async () => {
+    quickReplyCli();
+    const interrupted = Promise.withResolvers<void>();
+    sdk.interrupt = async () => interrupted.resolve();
+    sdk.run = async function* (prompts, options) {
+      const input = prompts[Symbol.asyncIterator]();
+      const first = (await input.next()).value;
+      yield lifecycleOf(first, "started");
+      const second = (await input.next()).value;
+      const end = input.next();
+      await interrupted.promise;
+      yield quickReplyTo(second, "Running tests");
+      yield lifecycleOf(second, "cancelled");
+      yield result(options, { subtype: "error_during_execution", is_error: true });
+      yield lifecycleOf(first, "cancelled");
+      await end;
+    };
+    const client = await promptAndWait(
+      1,
+      async (agent, sessionId) => {
+        const waiting = agent.request(v2.methods.agent.session.prompt, {
+          sessionId,
+          prompt: text("How is it going?"),
+          _meta: optIn,
+        });
+        const rejected = expect(waiting).rejects.toMatchObject({ code: -32800 });
+        await waitForQueuedPrompt(sessionId);
+        await agent.notify(v2.methods.agent.session.cancel, { sessionId });
+        await rejected;
+      },
+      quickReplyClient,
+    );
+    expect(client.updates("agent_message_chunk")).toEqual([]);
+  });
 
   it.each([undefined, "agent-1"])(
     "keeps an open permission request while a busy prompt waits (%s)",
     async (agentID) => {
+      quickReplyCli();
       const permission = Promise.withResolvers<v2.RequestPermissionResponse>();
       const priorities: unknown[] = [];
       sdk.run = async function* (prompts, options) {
@@ -8545,7 +8734,7 @@ describe("ACP v2 model cycles that Claude Code starts on its own", () => {
           requestId: randomUUID(),
         } as Parameters<NonNullable<Options["canUseTool"]>>[2]);
         const second = (await input.next()).value;
-        priorities.push(second.priority);
+        priorities.push(second.priority, (second as SentPrompt).quick_reply);
         await decision;
         yield result(options);
         yield echo(second);
@@ -8554,15 +8743,16 @@ describe("ACP v2 model cycles that Claude Code starts on its own", () => {
       };
       const client = v2Client({ answerPermission: () => permission.promise });
       await client.app.connectWith(connectRouter(), async (agent) => {
-        await initializeV2(agent);
+        await initializeV2(agent, quickReplyClient);
         const { sessionId } = await agent.request(v2.methods.agent.session.new, { cwd });
         await agent.request(v2.methods.agent.session.prompt, { sessionId, prompt: text("go") });
         await vi.waitFor(() => expect(client.permissionRequests).toHaveLength(1));
         const queued = agent.request(v2.methods.agent.session.prompt, {
           sessionId,
           prompt: text("next"),
+          _meta: optIn,
         });
-        await vi.waitFor(() => expect(priorities).toEqual(["later"]));
+        await vi.waitFor(() => expect(priorities).toEqual(["later", undefined]));
         expect(client.cancelledRequests).toEqual([]);
         permission.resolve({ outcome: { outcome: "selected", optionId: "allow-once" } });
         await queued;

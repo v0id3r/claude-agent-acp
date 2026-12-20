@@ -134,6 +134,7 @@ import { v2ElicitationRequest } from "./elicitation.js";
 import { fileChangePreviewHook } from "./file-preview.js";
 import { canUseTool } from "./permissions.js";
 import { PromptKeys } from "./prompt-keys.js";
+import { quickReplyMeta, supportsQuickReplies } from "./quick-reply.js";
 import { ReplayHolds } from "./replay-hold.js";
 import { reportHooks } from "./reports.js";
 import { savedSessionStatus } from "../session-status.js";
@@ -534,7 +535,11 @@ class V2Agent implements AgentHandle, SessionConnection {
     const { authMethods, auth, _meta } = this.auth.initialize(request.capabilities);
     const airMeta = airInitializeMeta(this.air, ...this.sessionIndex.capabilities());
     return {
-      _meta: { ...airMeta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY },
+      _meta: {
+        ...airMeta,
+        sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY,
+        [quickReplyMeta]: request.capabilities?._meta?.[quickReplyMeta] === true || undefined,
+      },
       protocolVersion: v2.PROTOCOL_VERSION,
       info: { name: packageJson.name, title: "Claude Agent", version: packageJson.version },
       capabilities: {
@@ -1648,6 +1653,9 @@ class V2Agent implements AgentHandle, SessionConnection {
     // Read again for every query, so a restart's new query starts it too,
     // unless the user turned it off (`restarts.ts` carries that over).
     session.setRemoteControlAtStartup(startsWithRemoteControl(initialization));
+    session.quickReplies =
+      this.clientCapabilities?._meta?.[quickReplyMeta] === true &&
+      supportsQuickReplies(initialization);
     let models;
     try {
       models = await sessionModels(
