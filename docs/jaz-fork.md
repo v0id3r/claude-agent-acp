@@ -1,6 +1,7 @@
 # Claude ACP for Jaz
 
-Based on [v0.118.0](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.118.0).
+Based on [v0.119.0](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.119.0).
+Agent SDK 0.3.354 bundles Claude Code 2.1.354 for Opus and Sonnet 5.6.
 Resume, external switches in both protocols and capability lookup use reported IDs.
 Fuzzy matching remains available for user preferences.
 Usage accepts a missing context suffix and an unambiguous date omission. Different releases
