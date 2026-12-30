@@ -1379,8 +1379,10 @@ export class V2Session implements RequestTarget {
       case "cancelled":
         if (this.failPrompt(uuid, RequestError.requestCancelled())) return;
         this.stopped.promptEnded(uuid, true);
-        // The prompt had started: the interrupt stopped its turn.
-        if (uuid === this.turnCommand) this.closeTurn();
+        // The prompt had started: the interrupt stopped its turn. A task
+        // notification folded in after it is the turn's latest command and gets
+        // no frame of its own, so the end of the cycle's command counts too.
+        if (uuid === this.turnCommand || uuid === this.cycleCommand) this.closeTurn();
         return;
       case "discarded":
       case "refused":

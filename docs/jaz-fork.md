@@ -10,6 +10,13 @@ keep their own context windows.
 Background terminal exits follow upstream. Claude Code reports no structured exit code for
 background commands. A number in a notification can belong to the command text.
 
+## Cancel after a folded task notification
+
+Claude Code can fold a prompt and then a background task's notification into the running turn.
+The notification has an echo and no lifecycle frames of its own. Upstream takes it for the
+turn's command, so a `session/cancel` then never reported `idle`. In ACP v2 the end of the
+prompt that started the cycle now ends the turn too. Drop the patch once upstream does the same.
+
 ## Quick replies in ACP v2
 
 Clients offer `capabilities._meta["claudeCode.quickReply"] = true` in `initialize`.
