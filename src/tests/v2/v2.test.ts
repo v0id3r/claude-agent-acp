@@ -1886,6 +1886,38 @@ describe("ACP v2 core", () => {
     expect(client.sessionUpdates.at(-1)).toMatchObject({ state: "idle", stopReason: "cancelled" });
   });
 
+  it("ends the turn at a cancel after Claude Code folded a prompt and then a task notification into it", async () => {
+    const client = v2Client();
+    await client.connect(async (agent) => {
+      const { response, claude } = await openSession(agent);
+      const sessionId = response.sessionId;
+      const ask = () =>
+        agent.request(v2.methods.agent.session.prompt, { sessionId, prompt: PROMPT });
+      const first = ask();
+      const opener = await claude.prompt(0);
+      claude.send(lifecycle(opener, "started"));
+      await first;
+      const second = ask();
+      const folded = await claude.prompt(1);
+      claude.send(echo(folded));
+      claude.send(lifecycle(folded, "started"));
+      await second;
+      // The notification has an echo, and no lifecycle frames.
+      claude.send(echo({ ...folded, uuid: randomUUID() }));
+
+      await agent.notify(v2.methods.agent.session.cancel, { sessionId });
+      await vi.waitFor(() => expect(claude.interrupt).toHaveBeenCalled());
+      // As the bundled CLI ends it: the folded prompt, the result, the opener.
+      claude.send(lifecycle(folded, "cancelled"));
+      claude.send(result({ subtype: "error_during_execution", is_error: true }));
+      claude.send(lifecycle(opener, "cancelled"));
+      claude.send(sessionState("idle"));
+      await vi.waitFor(() => expect(client.states()).toEqual(["running", "idle"]));
+    });
+
+    expect(client.sessionUpdates.at(-1)).toMatchObject({ state: "idle", stopReason: "cancelled" });
+  });
+
   it("reports requires_action while a permission request is open, and running once answered", async () => {
     const client = v2Client({
       answerPermission: (request) => ({
