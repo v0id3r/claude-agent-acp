@@ -1,13 +1,14 @@
 # Claude ACP for Jaz
 
-Based on [v0.118.0](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.118.0).
-Resume, external switches in both protocols and capability lookup use reported IDs.
-Fuzzy matching remains available for user preferences.
-Usage accepts a missing context suffix and an unambiguous date omission. Different releases
-keep their own context windows.
+Based on upstream `main` at [79e1bc3](https://github.com/agentclientprotocol/claude-agent-acp/commit/79e1bc3),
+[v0.120.1](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.120.1) and the nine fixes after it.
+Agent SDK 0.3.358 bundles Claude Code 2.1.358.
 
-Background terminal exits follow upstream. Claude Code reports no structured exit code for
-background commands. A number in a notification can belong to the command text.
+## Context window of the model that answered
+
+Upstream takes the window from the `modelUsage` key with the longest common prefix, which can be
+another release. Here the id has to match exactly, or once the context suffix is left out, or by
+an unambiguous date omission. Without a match the last known window stays.
 
 ## Cancel after a folded task notification
 
