@@ -41,6 +41,11 @@ function canonicalizeModelId(value: string): string {
   return value.trim().toLowerCase().replace(CONTEXT_HINT_SUFFIX_PATTERN, "[$1]");
 }
 
+/** A model id in one spelling, without its context hint. */
+export function bareModelId(value: string): string {
+  return stripContextHints(canonicalizeModelId(value));
+}
+
 function contextHintOf(value: string): string | null {
   return canonicalizeModelId(value).match(MODEL_CONTEXT_HINT_PATTERN)?.[1] ?? null;
 }

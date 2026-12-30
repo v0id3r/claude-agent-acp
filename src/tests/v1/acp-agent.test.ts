@@ -18251,7 +18251,11 @@ describe("usage_update computation", () => {
     expect(usageUpdate.update.size).toBe(1000000);
   });
 
-  it("prefix-matches when assistant model has date suffix but modelUsage key does not", async () => {
+  it.each([
+    ["claude-opus-4-6", 1000000],
+    ["claude-opus-4-6-20250515", 200000],
+    ["claude-opus-4-7", 200000],
+  ] as const)("checks a dated response against %s", async (key, size) => {
     const { agent, updates } = createMockAgentWithCapture();
     // The API response has the full versioned model ID on assistant messages,
     // but the SDK's streaming path may key modelUsage by the shorter alias.
@@ -18259,7 +18263,7 @@ describe("usage_update computation", () => {
       createAssistantMessage({ model: "claude-opus-4-6-20250514" }),
       createResultMessageWithModel({
         modelUsage: {
-          "claude-opus-4-6": {
+          [key]: {
             inputTokens: 100,
             outputTokens: 50,
             cacheReadInputTokens: 20,
@@ -18274,12 +18278,12 @@ describe("usage_update computation", () => {
       { type: "system", subtype: "session_state_changed", state: "idle" },
     ]);
 
+    agent.sessions["test-session"].contextWindowSize = 200000;
     await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "test" }] });
 
     const usageUpdate = updates.find((u: any) => u.update?.sessionUpdate === "usage_update");
     expect(usageUpdate).toBeDefined();
-    // Should match via prefix: "claude-opus-4-6-20250514".startsWith("claude-opus-4-6")
-    expect(usageUpdate.update.size).toBe(1000000);
+    expect(usageUpdate.update.size).toBe(size);
   });
 
   it("prefix-matches when modelUsage key has date suffix but assistant model does not", async () => {
